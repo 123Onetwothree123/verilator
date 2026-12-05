@@ -395,6 +395,8 @@ private:
     int         m_optActivityOutlineGroup = 48;  // main switch: --opt-activity-outline-group
     int         m_optActivityCombMin = 32;  // main switch: --opt-activity-comb-min
     int         m_optActivityConeMax = 64;  // main switch: --opt-activity-cone-max
+    int         m_optActivitySupernodeMin = 16;  // main switch: --opt-activity-supernode-min
+    int         m_optActivitySupernodeMax = 35;  // main switch: --opt-activity-supernode-max
     int         m_outputGroups = -1;  // main switch: --output-groups
     int64_t     m_outputGroupsSize = 512 * 1024 * 1024;  // main switch: --output-groups-size
     int         m_outputSplit = 20000;  // main switch: --output-split
@@ -724,6 +726,8 @@ public:
     int optActivityOutlineGroup() const { return m_optActivityOutlineGroup; }
     int optActivityCombMin() const { return m_optActivityCombMin; }
     int optActivityConeMax() const { return m_optActivityConeMax; }
+    int optActivitySupernodeMin() const { return m_optActivitySupernodeMin; }
+    int optActivitySupernodeMax() const { return m_optActivitySupernodeMax; }
     int outputSplit() const { return m_outputSplit; }
     int outputSplitCFuncs() const { return m_outputSplitCFuncs; }
     uint32_t outputSplitRtmdLog2() const { return m_outputSplitRtmdLog2; }

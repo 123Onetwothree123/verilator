@@ -38,7 +38,8 @@ module t(output bit [31:0] sum);
     c13 = c12 + 32'd19;
     c14 = c13 * 32'd7;
     c15 = c14 ^ (r >> 11);
-    sum = c15 + c0;
+    sum = c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7
+        + c8 + c9 + c10 + c11 + c12 + c13 + c14 + c15;
   end
 
   initial begin

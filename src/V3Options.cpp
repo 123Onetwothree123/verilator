@@ -1730,6 +1730,18 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
             fl->v3error("--opt-activity-cone-max must be >= 1: '" << valp << "'.");
         }
     }).undocumented();
+    DECL_OPTION("-opt-activity-supernode-min", CbVal, [this, fl](const char* valp) {
+        m_optActivitySupernodeMin = std::atoi(valp);
+        if (m_optActivitySupernodeMin < 1) {
+            fl->v3error("--opt-activity-supernode-min must be >= 1: '" << valp << "'.");
+        }
+    }).undocumented();
+    DECL_OPTION("-opt-activity-supernode-max", CbVal, [this, fl](const char* valp) {
+        m_optActivitySupernodeMax = std::atoi(valp);
+        if (m_optActivitySupernodeMax < 1) {
+            fl->v3error("--opt-activity-supernode-max must be >= 1: '" << valp << "'.");
+        }
+    }).undocumented();
     DECL_OPTION("-order-clock-delay", CbOnOff, [fl](bool /*flag*/) {
         fl->v3warn(DEPRECATED, "Option order-clock-delay is deprecated and has no effect.");
     }).undocumented();

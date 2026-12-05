@@ -28,8 +28,13 @@
 #include "V3Stats.h"
 
 #include <algorithm>
+#include <functional>
+#include <limits>
+#include <map>
+#include <queue>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -41,10 +46,11 @@ using VscpSet = std::unordered_set<AstVarScope*>;
 //######################################################################
 // FF-boundary activity regions
 //
-// A region is a connected set of driven DFG variables. Leaves are variables
-// with no driver in the DFG (register state / primary inputs) or DfgPrev
-// vertices. The region is emitted as one AstAlways per AstScope, so it becomes
-// one V3Order logic vertex / one V3Activity input-gated group.
+// A region is a connected set of driven DFG variables, partitioned into
+// supernodes of a bounded operation count. Leaves are variables with no driver
+// in the DFG (register state / primary inputs) or DfgPrev vertices. Each
+// supernode is emitted as one AstAlways per AstScope, so it becomes one
+// V3Order logic vertex / one V3Activity input-gated group.
 
 class DfgConeMarker final {
     struct DepInfo final {
@@ -61,9 +67,14 @@ class DfgConeMarker final {
     std::unordered_map<DfgVertexVar*, std::vector<DfgVertexVar*>> m_directDeps;
     std::unordered_set<const DfgVertexVar*> m_triggerFanin;  // Vars feeding a trigger
 
-    static uint64_t s_regions;  // Marked regions
+    static uint64_t s_regions;  // Marked supernodes
+    static uint64_t s_cones;  // Marked cones
     static uint64_t s_vars;  // Marked driven variables
     static uint64_t s_ops;  // Marked operation vertices
+    static uint64_t s_inputs;  // Input variables compared by marked supernodes
+    static uint64_t s_maxOps;  // Largest marked supernode in operation vertices
+    static uint64_t s_opsBuckets[4];  // Supernode counts by operation count
+    static uint64_t s_largeCones;  // Cones skipped for exceeding the variable limit
 
     const DepInfo& depsOf(const DfgVertex* vtxp) {
         const auto it = m_memo.find(vtxp);
@@ -103,43 +114,9 @@ class DfgConeMarker final {
 
     static AstScope* scopeOf(const DfgVertexVar* varp) { return varp->vscp()->scopep(); }
 
-    void markComponent(const std::vector<DfgVertexVar*>& vars, int region) {
-        // Ownership/scope/trigger checks
-        AstScope* const scopep = scopeOf(vars.front());
-        std::unordered_set<AstVarScope*> written;
-        for (const DfgVertexVar* const varp : vars) {
-            if (m_triggerFanin.count(varp)) return;
-            if (varp->isVolatile()) return;
-            if (scopeOf(varp) != scopep) return;
-            if (m_triggerVars.count(varp->vscp())) return;
-            // One driver per variable, otherwise merging into one process
-            // would change the relative order of the drivers.
-            if (!written.emplace(varp->vscp()).second) return;
-        }
-        std::unordered_set<AstVarScope*> leaves;
-        for (DfgVertexVar* const varp : vars) {
-            if (!varp->srcp()) continue;
-            const auto it = m_directDeps.find(varp);
-            if (it == m_directDeps.end()) continue;
-            for (DfgVertexVar* const dep : it->second) {
-                if (dep->srcp()) {
-                    // Must be in this component, otherwise union-find is broken
-                    if (!std::count(vars.begin(), vars.end(), dep)) return;
-                } else {
-                    leaves.emplace(dep->vscp());
-                }
-            }
-            const DepInfo& info = depsOf(varp->srcp());
-            // A DfgPrev is a cycle cut. Such a cone needs the settle loop to
-            // converge, so it must not be removed from settle and gated.
-            if (info.m_hasPrev) return;
-            for (AstVarScope* const leaf : info.m_leaves) leaves.emplace(leaf);
-        }
-        for (AstVarScope* const leaf : leaves) {
-            if (leaf->scopep() != scopep) return;
-        }
-
-        // Topological rank for assignment order within the generated AstAlways
+    void markGroup(const std::vector<DfgVertexVar*>& vars, int cone, uint32_t group) {
+        std::unordered_set<const DfgVertexVar*> members;
+        for (const DfgVertexVar* const varp : vars) members.emplace(varp);
         std::unordered_map<const DfgVertexVar*, uint32_t> ranks;
         const auto rankOf = [&](const DfgVertexVar* varp, auto&& self) -> uint32_t {
             const auto it = ranks.find(varp);
@@ -148,27 +125,335 @@ class DfgConeMarker final {
             const auto depIt = m_directDeps.find(const_cast<DfgVertexVar*>(varp));
             if (depIt != m_directDeps.end()) {
                 for (const DfgVertexVar* const dep : depIt->second) {
-                    if (!dep->srcp()) continue;
-                    if (!std::count(vars.begin(), vars.end(), dep)) continue;
+                    if (!members.count(dep)) continue;
                     rank = std::max(rank, self(dep, self) + 1);
                 }
             }
             ranks.emplace(varp, rank);
             return rank;
         };
-        for (DfgVertexVar* const varp : vars) rankOf(varp, rankOf);
-
+        for (const DfgVertexVar* const varp : vars) rankOf(varp, rankOf);
         for (DfgVertexVar* const varp : vars) {
-            varp->activityRegion(region);
+            varp->activityRegion(cone);
+            varp->activityCone(cone);
+            varp->activityGroup(group);
             varp->activityRank(ranks.at(varp));
         }
         ++s_regions;
         s_vars += vars.size();
-        // Count operations once per region, approximately. Shared subgraphs
-        // are over-counted across variables, which is fine for the size filter.
-        for (DfgVertexVar* const varp : vars) {
+        for (const DfgVertexVar* const varp : vars) {
             if (varp->srcp()) s_ops += depsOf(varp->srcp()).m_ops;
         }
+    }
+
+    std::vector<std::vector<DfgVertexVar*>>
+    partition(const std::vector<DfgVertexVar*>& vars, uint64_t maxOps, uint64_t minOps) {
+        const size_t n = vars.size();
+        std::unordered_map<const DfgVertexVar*, size_t> localIndex;
+        for (size_t i = 0; i < n; ++i) localIndex.emplace(vars[i], i);
+
+        std::vector<std::vector<size_t>> deps(n);
+        std::vector<std::vector<AstVarScope*>> leaves(n);
+        std::vector<uint64_t> weight(n);
+        for (size_t i = 0; i < n; ++i) {
+            const DepInfo& info = depsOf(vars[i]->srcp());
+            weight[i] = std::max<uint64_t>(1, info.m_ops);
+            std::unordered_set<AstVarScope*> leafSet;
+            for (AstVarScope* const leaf : info.m_leaves) leafSet.emplace(leaf);
+            leaves[i].assign(leafSet.begin(), leafSet.end());
+            std::unordered_set<size_t> depSet;
+            const auto it = m_directDeps.find(vars[i]);
+            if (it != m_directDeps.end()) {
+                for (DfgVertexVar* const dep : it->second) {
+                    const auto lit = localIndex.find(dep);
+                    if (lit != localIndex.end()) depSet.emplace(lit->second);
+                }
+            }
+            deps[i].assign(depSet.begin(), depSet.end());
+            std::sort(deps[i].begin(), deps[i].end());
+        }
+
+        std::vector<size_t> topo;
+        {
+            std::vector<size_t> indegree(n, 0);
+            std::vector<std::vector<size_t>> consumers(n);
+            for (size_t i = 0; i < n; ++i) {
+                for (const size_t dep : deps[i]) {
+                    consumers[dep].emplace_back(i);
+                    ++indegree[i];
+                }
+            }
+            std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> ready;
+            for (size_t i = 0; i < n; ++i) {
+                if (indegree[i] == 0) ready.emplace(i);
+            }
+            while (!ready.empty()) {
+                const size_t index = ready.top();
+                ready.pop();
+                topo.emplace_back(index);
+                for (const size_t next : consumers[index]) {
+                    if (--indegree[next] == 0) ready.emplace(next);
+                }
+            }
+            if (topo.size() != n) return {};
+        }
+
+        std::vector<size_t> parent(n);
+        std::vector<uint64_t> cost(n);
+        for (size_t i = 0; i < n; ++i) {
+            parent[i] = i;
+            cost[i] = weight[i];
+        }
+        const auto findRoot = [&parent](size_t index) {
+            while (parent[index] != index) {
+                parent[index] = parent[parent[index]];
+                index = parent[index];
+            }
+            return index;
+        };
+        const auto unite = [&](size_t ap, size_t bp) {
+            ap = findRoot(ap);
+            bp = findRoot(bp);
+            if (ap == bp) return;
+            parent[bp] = ap;
+            cost[ap] += cost[bp];
+        };
+        std::unordered_map<size_t, std::unordered_set<size_t>> successors;
+        std::unordered_map<size_t, std::unordered_set<size_t>> predecessors;
+        const auto rebuildGraph = [&]() {
+            successors.clear();
+            predecessors.clear();
+            for (size_t i = 0; i < n; ++i) {
+                const size_t source = findRoot(i);
+                for (const size_t dep : deps[i]) {
+                    const size_t destination = findRoot(dep);
+                    if (source == destination) continue;
+                    successors[source].emplace(destination);
+                    predecessors[destination].emplace(source);
+                }
+            }
+        };
+        rebuildGraph();
+        for (auto it = topo.rbegin(); it != topo.rend(); ++it) {
+            const size_t group = findRoot(*it);
+            const auto sit = successors.find(group);
+            if (sit == successors.end() || sit->second.size() != 1) continue;
+            const size_t next = findRoot(*sit->second.begin());
+            if (next == group || cost[group] + cost[next] > maxOps) continue;
+            unite(group, next);
+        }
+        rebuildGraph();
+        for (const size_t index : topo) {
+            const size_t group = findRoot(index);
+            if (group != index) continue;
+            const auto pit = predecessors.find(group);
+            if (pit == predecessors.end() || pit->second.size() != 1) continue;
+            const size_t previous = findRoot(*pit->second.begin());
+            if (previous == group || cost[group] + cost[previous] > maxOps) continue;
+            unite(previous, group);
+        }
+        rebuildGraph();
+        {
+            std::map<std::vector<size_t>, size_t> firstByPredecessors;
+            for (const size_t index : topo) {
+                const size_t group = findRoot(index);
+                if (group != index) continue;
+                const auto pit = predecessors.find(group);
+                if (pit == predecessors.end() || pit->second.empty()) continue;
+                std::vector<size_t> key;
+                for (const size_t previous : pit->second) key.emplace_back(findRoot(previous));
+                std::sort(key.begin(), key.end());
+                key.erase(std::unique(key.begin(), key.end()), key.end());
+                const auto fit = firstByPredecessors.find(key);
+                if (fit == firstByPredecessors.end()) {
+                    firstByPredecessors.emplace(key, group);
+                    continue;
+                }
+                const size_t first = findRoot(fit->second);
+                if (first == group || cost[first] + cost[group] > maxOps) continue;
+                unite(first, group);
+            }
+        }
+        rebuildGraph();
+
+        std::unordered_map<size_t, size_t> nodeIndex;
+        std::vector<size_t> nodes;
+        for (const size_t index : topo) {
+            const size_t root = findRoot(index);
+            if (nodeIndex.emplace(root, nodes.size()).second) nodes.emplace_back(root);
+        }
+        const size_t numNodes = nodes.size();
+        std::vector<std::vector<size_t>> nodeMembers(numNodes);
+        for (size_t i = 0; i < n; ++i) {
+            nodeMembers[nodeIndex.at(findRoot(i))].emplace_back(i);
+        }
+        std::vector<std::vector<size_t>> nodePredecessors(numNodes);
+        std::vector<std::vector<AstVarScope*>> nodeLeaves(numNodes);
+        for (size_t k = 0; k < numNodes; ++k) {
+            std::unordered_set<size_t> predSet;
+            std::unordered_set<AstVarScope*> leafSet;
+            for (const size_t member : nodeMembers[k]) {
+                leafSet.insert(leaves[member].begin(), leaves[member].end());
+                for (const size_t dep : deps[member]) {
+                    const size_t destination = nodeIndex.at(findRoot(dep));
+                    if (destination != k) predSet.emplace(destination);
+                }
+            }
+            nodePredecessors[k].assign(predSet.begin(), predSet.end());
+            std::sort(nodePredecessors[k].begin(), nodePredecessors[k].end());
+            nodeLeaves[k].assign(leafSet.begin(), leafSet.end());
+        }
+
+        std::vector<std::vector<size_t>> nodeSuccessors(numNodes);
+        std::vector<size_t> indegree(numNodes, 0);
+        for (size_t k = 0; k < numNodes; ++k) {
+            for (const size_t previous : nodePredecessors[k]) {
+                nodeSuccessors[previous].emplace_back(k);
+                ++indegree[k];
+            }
+        }
+        std::vector<size_t> nodeOrder;
+        {
+            std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> ready;
+            for (size_t k = 0; k < numNodes; ++k) {
+                if (indegree[k] == 0) ready.emplace(k);
+            }
+            while (!ready.empty()) {
+                const size_t k = ready.top();
+                ready.pop();
+                nodeOrder.emplace_back(k);
+                for (const size_t next : nodeSuccessors[k]) {
+                    if (--indegree[next] == 0) ready.emplace(next);
+                }
+            }
+            if (nodeOrder.size() != numNodes) return {};
+        }
+        std::vector<size_t> position(numNodes);
+        for (size_t k = 0; k < numNodes; ++k) position[nodeOrder[k]] = k;
+
+        std::vector<uint64_t> ops(numNodes);
+        std::vector<std::vector<size_t>> preds(numNodes);
+        std::vector<std::vector<AstVarScope*>> nodeInputs(numNodes);
+        for (size_t k = 0; k < numNodes; ++k) {
+            const size_t index = nodeOrder[k];
+            ops[k] = cost[nodes[index]];
+            nodeInputs[k] = nodeLeaves[index];
+            for (const size_t previous : nodePredecessors[index]) {
+                preds[k].emplace_back(position[previous]);
+            }
+            std::sort(preds[k].begin(), preds[k].end());
+        }
+
+        const uint64_t inf = std::numeric_limits<uint64_t>::max();
+        std::vector<uint64_t> best(numNodes + 1, inf);
+        std::vector<size_t> back(numNodes + 1, numNodes);
+        best[0] = 0;
+        for (size_t i = 0; i < numNodes; ++i) {
+            if (best[i] == inf) continue;
+            std::unordered_set<size_t> external;
+            std::unordered_set<AstVarScope*> inputs;
+            uint64_t totalOps = 0;
+            for (size_t j = i; j < numNodes; ++j) {
+                totalOps += ops[j];
+                if (totalOps > maxOps && j > i) break;
+                for (const size_t previous : preds[j]) {
+                    if (previous < i) external.emplace(previous);
+                }
+                inputs.insert(nodeInputs[j].begin(), nodeInputs[j].end());
+                const uint64_t groupCost = external.size() + inputs.size();
+                if (best[i] + groupCost < best[j + 1]) {
+                    best[j + 1] = best[i] + groupCost;
+                    back[j + 1] = i;
+                }
+            }
+        }
+        if (best[numNodes] == inf) return {};
+        std::vector<std::pair<size_t, size_t>> ranges;
+        for (size_t end = numNodes; end > 0;) {
+            const size_t start = back[end];
+            ranges.emplace_back(start, end);
+            end = start;
+        }
+        std::reverse(ranges.begin(), ranges.end());
+
+        std::vector<uint64_t> prefix(numNodes + 1, 0);
+        for (size_t k = 0; k < numNodes; ++k) prefix[k + 1] = prefix[k] + ops[k];
+        const auto rangeOps = [&prefix](const std::pair<size_t, size_t>& range) {
+            return prefix[range.second] - prefix[range.first];
+        };
+        std::vector<std::pair<size_t, size_t>> groups;
+        for (const auto& range : ranges) {
+            if (!groups.empty()
+                && (rangeOps(groups.back()) < minOps || rangeOps(range) < minOps)) {
+                groups.back().second = range.second;
+            } else {
+                groups.emplace_back(range);
+            }
+        }
+
+        std::vector<std::vector<DfgVertexVar*>> result;
+        for (const auto& range : groups) {
+            std::vector<DfgVertexVar*> group;
+            std::unordered_set<size_t> external;
+            std::unordered_set<AstVarScope*> inputs;
+            for (size_t k = range.first; k < range.second; ++k) {
+                for (const size_t member : nodeMembers[nodeOrder[k]]) {
+                    group.emplace_back(vars[member]);
+                }
+                for (const size_t previous : preds[k]) {
+                    if (previous < range.first) external.emplace(previous);
+                }
+                inputs.insert(nodeInputs[k].begin(), nodeInputs[k].end());
+            }
+            s_inputs += external.size() + inputs.size();
+            s_maxOps = std::max(s_maxOps, rangeOps(range));
+            const uint64_t opsInGroup = rangeOps(range);
+            if (opsInGroup < 20) {
+                ++s_opsBuckets[0];
+            } else if (opsInGroup < 50) {
+                ++s_opsBuckets[1];
+            } else if (opsInGroup < 100) {
+                ++s_opsBuckets[2];
+            } else {
+                ++s_opsBuckets[3];
+            }
+            result.emplace_back(std::move(group));
+        }
+        return result;
+    }
+
+    bool markComponent(const std::vector<DfgVertexVar*>& vars, int cone) {
+        AstScope* const scopep = scopeOf(vars.front());
+        std::unordered_set<AstVarScope*> written;
+        for (const DfgVertexVar* const varp : vars) {
+            if (m_triggerFanin.count(varp)) return false;
+            if (varp->isVolatile()) return false;
+            if (scopeOf(varp) != scopep) return false;
+            if (m_triggerVars.count(varp->vscp())) return false;
+            if (!written.emplace(varp->vscp()).second) return false;
+        }
+        std::unordered_set<AstVarScope*> leaves;
+        for (DfgVertexVar* const varp : vars) {
+            if (!varp->srcp()) continue;
+            const DepInfo& info = depsOf(varp->srcp());
+            if (info.m_hasPrev) return false;
+            for (AstVarScope* const leaf : info.m_leaves) leaves.emplace(leaf);
+        }
+        for (AstVarScope* const leaf : leaves) {
+            if (leaf->scopep() != scopep) return false;
+        }
+
+        const uint64_t maxOps
+            = static_cast<uint64_t>(std::max(1, v3Global.opt.optActivitySupernodeMax()));
+        const uint64_t minOps
+            = static_cast<uint64_t>(std::max(1, v3Global.opt.optActivitySupernodeMin()));
+        const std::vector<std::vector<DfgVertexVar*>> groups = partition(vars, maxOps, minOps);
+        if (groups.empty()) return false;
+        ++s_cones;
+        for (size_t group = 0; group < groups.size(); ++group) {
+            markGroup(groups[group], cone, static_cast<uint32_t>(group));
+        }
+        return true;
     }
 
 public:
@@ -246,10 +531,14 @@ public:
         }
 
         const size_t maxVars = static_cast<size_t>(std::max(1, v3Global.opt.optActivityConeMax()));
-        int region = 0;
+        int nextCone = 0;
         for (const auto& pair : components) {
             const std::vector<DfgVertexVar*>& vars = pair.second;
-            if (vars.empty() || vars.size() > maxVars) continue;
+            if (vars.empty()) continue;
+            if (vars.size() > maxVars) {
+                ++s_largeCones;
+                continue;
+            }
             // A complete cone needs some real logic, not just a rename.
             uint32_t ops = 0;
             bool supported = true;
@@ -268,18 +557,30 @@ public:
                 }
             }
             if (!supported || ops < 8) continue;
-            ++region;
-            markComponent(vars, region);
+            markComponent(vars, ++nextCone);
         }
         V3Stats::addStat("ActivityCone, Regions", s_regions);
+        V3Stats::addStat("ActivityCone, Cones", s_cones);
         V3Stats::addStat("ActivityCone, Marked variables", s_vars);
         V3Stats::addStat("ActivityCone, Marked operations", s_ops);
+        V3Stats::addStat("ActivityCone, Supernode inputs", s_inputs);
+        V3Stats::addStat("ActivityCone, Largest supernode", s_maxOps);
+        V3Stats::addStat("ActivityCone, Supernodes under 20 ops", s_opsBuckets[0]);
+        V3Stats::addStat("ActivityCone, Supernodes 20-49 ops", s_opsBuckets[1]);
+        V3Stats::addStat("ActivityCone, Supernodes 50-99 ops", s_opsBuckets[2]);
+        V3Stats::addStat("ActivityCone, Supernodes 100+ ops", s_opsBuckets[3]);
+        V3Stats::addStat("ActivityCone, Large cones skipped", s_largeCones);
     }
 };
 
 uint64_t DfgConeMarker::s_regions = 0;
+uint64_t DfgConeMarker::s_cones = 0;
 uint64_t DfgConeMarker::s_vars = 0;
 uint64_t DfgConeMarker::s_ops = 0;
+uint64_t DfgConeMarker::s_inputs = 0;
+uint64_t DfgConeMarker::s_maxOps = 0;
+uint64_t DfgConeMarker::s_opsBuckets[4] = {0, 0, 0, 0};
+uint64_t DfgConeMarker::s_largeCones = 0;
 
 //######################################################################
 // Collect variables referenced from sensitivity lists
@@ -310,8 +611,8 @@ public:
 };
 
 //######################################################################
-// Clear region marks that write values consumed by clocked/hybrid logic.
-// Such values are on a trigger/clock path and must not be gated.
+// Collect values read by clocked/hybrid logic. Regions writing them are on a
+// trigger/clock path and must not be gated.
 
 class ClockedReadVisitor final : public VNVisitorConst {
     VscpSet& m_reads;
@@ -331,6 +632,9 @@ public:
         iterateConst(nodep);
     }
 };
+
+//######################################################################
+// Clear region marks that write values consumed by clocked/hybrid logic.
 
 class ClearUnsafeRegionsVisitor final : public VNVisitor {
     const VscpSet& m_clockedReads;

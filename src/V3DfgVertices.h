@@ -57,6 +57,8 @@ class DfgVertexVar VL_NOT_FINAL : public DfgVertex {
     // input AstVarScope.
     AstVarScope* m_tmpForp = nullptr;
     int m_activityRegion = 0;  // Activity region id, 0 when not a region
+    int m_activityCone = 0;  // Activity ownership id, 0 when not a region
+    uint32_t m_activityGroup = 0;  // Supernode index within the cone
     uint32_t m_activityRank = 0;  // Order within the region, for AST assignment order
 
 protected:
@@ -106,6 +108,10 @@ public:
     // Activity region this driven variable belongs to, 0 when none
     int activityRegion() const { return m_activityRegion; }
     void activityRegion(int region) { m_activityRegion = region; }
+    int activityCone() const { return m_activityCone; }
+    void activityCone(int cone) { m_activityCone = cone; }
+    uint32_t activityGroup() const { return m_activityGroup; }
+    void activityGroup(uint32_t group) { m_activityGroup = group; }
     uint32_t activityRank() const { return m_activityRank; }
     void activityRank(uint32_t rank) { m_activityRank = rank; }
 

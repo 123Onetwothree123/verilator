@@ -662,7 +662,22 @@ class ActivityInstrumenter final {
         }
     }
 
-    void buildSingleGroup(CfuncPlan& plan) {
+    void addGroupStmt(Group& group, AstNodeStmt* stmtp) {
+        VscpSet reads;
+        VscpSet writeSet;
+        uint32_t assigns = 0;
+        ActivityAccessVisitor{stmtp, reads, writeSet, assigns};
+        std::vector<AstVarScope*> writes(writeSet.begin(), writeSet.end());
+        std::sort(writes.begin(), writes.end(), varScopeLess);
+        group.m_writes.insert(writes.begin(), writes.end());
+        group.m_stmtReads.emplace_back(std::move(reads));
+        group.m_stmtWrites.emplace_back(writes);
+        group.m_stmtps.emplace_back(stmtp);
+        group.m_assigns += assigns;
+        group.m_instrs += ActivityInstrVisitor{stmtp}.instrs();
+    }
+
+    Group newOutlineGroup(const CfuncPlan& plan) {
         Group group;
         group.m_region = plan.m_region;
         group.m_funcp = plan.m_funcp;
@@ -670,26 +685,45 @@ class ActivityInstrumenter final {
         group.m_outline = plan.m_outline;
         group.m_runPropagate = true;
         group.m_activityBlock = true;
-        for (AstNodeStmt* stmtp = plan.m_funcp->stmtsp(); stmtp;
-             stmtp = VN_AS(stmtp->nextp(), NodeStmt)) {
-            VscpSet reads;
-            VscpSet writeSet;
-            uint32_t assigns = 0;
-            ActivityAccessVisitor{stmtp, reads, writeSet, assigns};
-            std::vector<AstVarScope*> writes(writeSet.begin(), writeSet.end());
-            std::sort(writes.begin(), writes.end(), varScopeLess);
-            group.m_writes.insert(writes.begin(), writes.end());
-            group.m_stmtReads.emplace_back(std::move(reads));
-            group.m_stmtWrites.emplace_back(writes);
-            group.m_stmtps.emplace_back(stmtp);
-            group.m_assigns += assigns;
-            group.m_instrs += ActivityInstrVisitor{stmtp}.instrs();
-        }
+        return group;
+    }
+
+    void emitGroup(CfuncPlan& plan, Group&& group) {
         for (AstVarScope* const vscp : group.m_writes) {
             if (isTrackedVar(vscp)) group.m_trackedWrites.emplace(vscp);
         }
         plan.m_groupIndices.emplace_back(m_groups.size());
         m_groups.emplace_back(std::move(group));
+    }
+
+    void buildSingleGroup(CfuncPlan& plan) {
+        Group group = newOutlineGroup(plan);
+        for (AstNodeStmt* stmtp = plan.m_funcp->stmtsp(); stmtp;
+             stmtp = VN_AS(stmtp->nextp(), NodeStmt)) {
+            addGroupStmt(group, stmtp);
+        }
+        emitGroup(plan, std::move(group));
+    }
+
+    void buildOutlineGroups(CfuncPlan& plan) {
+        std::vector<AstNodeStmt*> stmts;
+        for (AstNodeStmt* stmtp = plan.m_funcp->stmtsp(); stmtp;
+             stmtp = VN_AS(stmtp->nextp(), NodeStmt)) {
+            stmts.emplace_back(stmtp);
+        }
+        size_t next = 0;
+        for (const unsigned size : plan.m_funcp->activityGroups()) {
+            if (!size || next >= stmts.size()) continue;
+            Group group = newOutlineGroup(plan);
+            const size_t end = std::min(stmts.size(), next + size);
+            for (; next < end; ++next) addGroupStmt(group, stmts[next]);
+            emitGroup(plan, std::move(group));
+        }
+        if (next < stmts.size()) {
+            Group group = newOutlineGroup(plan);
+            for (; next < stmts.size(); ++next) addGroupStmt(group, stmts[next]);
+            emitGroup(plan, std::move(group));
+        }
     }
 
     bool addPlan(AstCFunc* funcp, Region region, uint32_t callsInParent,
@@ -711,13 +745,23 @@ class ActivityInstrumenter final {
             if (funcp->activityOutline() && !m_atomic) {
                 m_plans.back().m_inputGated = true;
                 m_plans.back().m_outline = true;
+                if (!funcp->activityGroups().empty()) {
+                    buildOutlineGroups(m_plans.back());
+                } else {
+                    buildSingleGroup(m_plans.back());
+                }
+            } else {
+                buildSingleGroup(m_plans.back());
             }
-            buildSingleGroup(m_plans.back());
         } else {
             if (funcp->activityOutline() && !m_atomic) {
                 m_plans.back().m_inputGated = true;
                 m_plans.back().m_outline = true;
-                buildSingleGroup(m_plans.back());
+                if (!funcp->activityGroups().empty()) {
+                    buildOutlineGroups(m_plans.back());
+                } else {
+                    buildSingleGroup(m_plans.back());
+                }
             } else {
                 if (funcp->activityOutline()) m_plans.back().m_outline = true;
                 buildPlanGroups(m_plans.back());
@@ -923,6 +967,8 @@ class ActivityInstrumenter final {
                         if (writerp == group.m_funcp
                             || (group.m_outline && group.m_funcp->activityRegion() != 0
                                 && writerp->activityRegion() == group.m_funcp->activityRegion())
+                            || (group.m_outline && group.m_funcp->activityCone() != 0
+                                && writerp->activityCone() == group.m_funcp->activityCone())
                             || (group.m_outline && isSettleFunc(writerp))) {
                             sawSelf = true;
                         } else if (!m_onceFuncs.count(writerp)) {

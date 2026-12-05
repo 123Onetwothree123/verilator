@@ -631,6 +631,8 @@ class AstCFunc final : public AstNode {
     bool m_activityBlock : 1;  // Emitted from an activity-hoisted process
     bool m_activityOutline : 1;  // Emitted from an outlined activity region
     int m_activityRegion = 0;  // Activity region id, 0 when not a region
+    int m_activityCone = 0;  // Activity ownership id, 0 when not a region
+    std::vector<unsigned> m_activityGroups;  // Statement count of each supernode
     int m_cost;  // Function call cost
 public:
     AstCFunc(FileLine* fl, const string& name, AstScope* scopep, const string& rtnType = "")
@@ -680,6 +682,8 @@ public:
                 && activityBlock() == asamep->activityBlock()
                 && activityOutline() == asamep->activityOutline()
                 && activityRegion() == asamep->activityRegion()
+                && activityCone() == asamep->activityCone()
+                && activityGroups() == asamep->activityGroups()
                 && (!(dpiImportPrototype() || dpiExportImpl()) || name() == asamep->name()));
     }
     //
@@ -760,6 +764,10 @@ public:
     void activityOutline(bool flag) { m_activityOutline = flag; }
     int activityRegion() const { return m_activityRegion; }
     void activityRegion(int region) { m_activityRegion = region; }
+    int activityCone() const { return m_activityCone; }
+    void activityCone(int cone) { m_activityCone = cone; }
+    const std::vector<unsigned>& activityGroups() const { return m_activityGroups; }
+    void activityGroups(std::vector<unsigned> groups) { m_activityGroups = std::move(groups); }
     // Special methods
     bool emptyBody() const {
         return !keepIfEmpty() && !argsp() && !varsp() && !stmtsp() && !scopeNamep() && !isVirtual()
@@ -3652,6 +3660,8 @@ class AstAlways final : public AstNodeProcedure {
     bool m_activityNext = false;  // True when this is a hoisted activity computation block
     bool m_activityOutline = false;  // True when this is an outlined activity region block
     int m_activityRegion = 0;  // Activity region id, 0 when not a region
+    int m_activityCone = 0;  // Activity ownership id, 0 when not a region
+    std::vector<unsigned> m_activityGroups;  // Statement count of each supernode
 
 public:
     AstAlways(FileLine* fl, VAlwaysKwd keyword, AstSenTree* sentreep,
@@ -3673,11 +3683,17 @@ public:
     void activityOutline(bool flag) { m_activityOutline = flag; }
     int activityRegion() const { return m_activityRegion; }
     void activityRegion(int region) { m_activityRegion = region; }
+    int activityCone() const { return m_activityCone; }
+    void activityCone(int cone) { m_activityCone = cone; }
+    const std::vector<unsigned>& activityGroups() const { return m_activityGroups; }
+    void activityGroups(std::vector<unsigned> groups) { m_activityGroups = std::move(groups); }
     bool sameNode(const AstNode* samep) const override {
         const AstAlways* const asamep = VN_DBG_AS(samep, Always);
         return keyword() == asamep->keyword() && activityNext() == asamep->activityNext()
                && activityOutline() == asamep->activityOutline()
-               && activityRegion() == asamep->activityRegion();
+               && activityRegion() == asamep->activityRegion()
+               && activityCone() == asamep->activityCone()
+               && activityGroups() == asamep->activityGroups();
     }
 };
 class AstAlwaysObserved final : public AstNodeProcedure {

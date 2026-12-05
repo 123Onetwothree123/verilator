@@ -46,6 +46,10 @@ class V3OrderCFuncEmitter final {
     bool m_emitActivityOutline = false;
     // Activity region id of the current logic, 0 when none
     int m_emitActivityRegion = 0;
+    // Activity ownership id of the current logic, 0 when none
+    int m_emitActivityCone = 0;
+    // Supernode statement boundaries of the current logic
+    std::vector<unsigned> m_emitActivityGroups;
     // Whether to split functions
     const bool m_split = v3Global.opt.outputSplitCFuncs();
     // Size of code emitted so in the current function - for splitting
@@ -139,6 +143,8 @@ public:
         m_emitActivityBlock = alwaysp && alwaysp->activityNext();
         m_emitActivityOutline = alwaysp && alwaysp->activityOutline();
         m_emitActivityRegion = alwaysp ? alwaysp->activityRegion() : 0;
+        m_emitActivityCone = alwaysp ? alwaysp->activityCone() : 0;
+        m_emitActivityGroups = alwaysp ? alwaysp->activityGroups() : std::vector<unsigned>{};
         if (m_emitActivityBlock || m_emitActivityOutline) forceNewFunction();
 
         // Put suspendable processes into individual functions on their own
@@ -160,8 +166,11 @@ public:
             nextp = VN_AS(currp->nextp(), NodeStmt);
             // Unlink the current statement from the next statement (if any)
             if (nextp) nextp->unlinkFrBackWithNext();
-            // Split the function if too large, but don't split suspendable processes
-            if (!suspendable && m_size >= m_splitSize) forceNewFunction();
+            // Split the function if too large, but not an outlined activity region,
+            // whose supernode boundaries are recorded as statement counts
+            if (!suspendable && !m_emitActivityOutline && m_size >= m_splitSize) {
+                forceNewFunction();
+            }
             // Create a new function if we don't have a current one
             if (!m_funcp) {
                 UASSERT_OBJ(!m_size, currp, "Should have used forceNewFunction");
@@ -177,6 +186,8 @@ public:
                 m_funcp->activityBlock(m_emitActivityBlock);
                 m_funcp->activityOutline(m_emitActivityOutline);
                 m_funcp->activityRegion(m_emitActivityRegion);
+                m_funcp->activityCone(m_emitActivityCone);
+                m_funcp->activityGroups(m_emitActivityGroups);
                 scopep->addBlocksp(m_funcp);
                 // Record function and sensitivity to call it with
                 m_result.emplace_back(m_funcp, domainp);

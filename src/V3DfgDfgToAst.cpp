@@ -197,13 +197,23 @@ class DfgToAstVisitor final : DfgVisitor {
         createAssignment(flp, lhsp->cloneTreePure(false), driverp);
     }
 
-    AstAlways* regionAlways(int region, AstScope* scopep, FileLine* flp) {
+    static size_t countStmts(const AstAlways* alwaysp) {
+        size_t count = 0;
+        for (const AstNodeStmt* stmtp = alwaysp->stmtsp(); stmtp;
+             stmtp = VN_AS(stmtp->nextp(), NodeStmt)) {
+            ++count;
+        }
+        return count;
+    }
+
+    AstAlways* regionAlways(int region, int cone, AstScope* scopep, FileLine* flp) {
         const std::pair<int, AstScope*> key{region, scopep};
         const auto it = m_regionAlwaysps.find(key);
         if (it != m_regionAlwaysps.end()) return it->second;
         AstActive* const activep = getCombActive(scopep);
         AstAlways* const alwaysp = new AstAlways{flp, VAlwaysKwd::ALWAYS_COMB, nullptr};
         alwaysp->activityRegion(region);
+        alwaysp->activityCone(cone);
         alwaysp->activityNext(true);
         alwaysp->activityOutline(true);
         activep->addProcsp(alwaysp);
@@ -322,14 +332,31 @@ class DfgToAstVisitor final : DfgVisitor {
             std::vector<DfgVertexVar*>& vars = pair.second;
             std::sort(vars.begin(), vars.end(),
                       [](const DfgVertexVar* ap, const DfgVertexVar* bp) {
+                          if (ap->activityGroup() != bp->activityGroup()) {
+                              return ap->activityGroup() < bp->activityGroup();
+                          }
                           if (ap->activityRank() != bp->activityRank()) {
                               return ap->activityRank() < bp->activityRank();
                           }
                           return ap->vscp()->name() < bp->vscp()->name();
                       });
-            AstAlways* const regionp = regionAlways(pair.first, vars.front()->vscp()->scopep(),
-                                                    vars.front()->fileline());
-            for (DfgVertexVar* const varp : vars) renderVar(*varp, regionp);
+            AstAlways* const regionp
+                = regionAlways(pair.first, vars.front()->activityCone(),
+                               vars.front()->vscp()->scopep(), vars.front()->fileline());
+            uint32_t group = vars.front()->activityGroup();
+            std::vector<unsigned> groupSizes;
+            size_t lastCount = 0;
+            for (DfgVertexVar* const varp : vars) {
+                if (varp->activityGroup() != group) {
+                    const size_t count = countStmts(regionp);
+                    groupSizes.emplace_back(static_cast<unsigned>(count - lastCount));
+                    lastCount = count;
+                    group = varp->activityGroup();
+                }
+                renderVar(*varp, regionp);
+            }
+            groupSizes.emplace_back(static_cast<unsigned>(countStmts(regionp) - lastCount));
+            regionp->activityGroups(std::move(groupSizes));
         }
 
         // Update Ast References

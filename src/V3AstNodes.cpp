@@ -605,12 +605,20 @@ void AstAlways::dump(std::ostream& str) const {
     if (activityNext()) str << " [ACTIVITYNEXT]";
     if (activityOutline()) str << " [ACTIVITYOUTLINE]";
     if (activityRegion()) str << " [ACTIVITYREGION=" << activityRegion() << "]";
+    if (activityCone()) str << " [ACTIVITYCONE=" << activityCone() << "]";
+    if (!activityGroups().empty()) {
+        str << " [ACTIVITYGROUPS=" << activityGroups().size() << "]";
+    }
 }
 void AstAlways::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "keyword", keyword().ascii());
     dumpJsonBoolFuncIf(str, activityNext);
     dumpJsonBoolFuncIf(str, activityOutline);
     if (activityRegion()) dumpJsonNum(str, "activityRegion", activityRegion());
+    if (activityCone()) dumpJsonNum(str, "activityCone", activityCone());
+    if (!activityGroups().empty()) {
+        dumpJsonNum(str, "activityGroups", activityGroups().size());
+    }
     dumpJsonGen(str);
 }
 const char* AstAnd::widthMismatch() const VL_MT_STABLE {
@@ -907,6 +915,10 @@ void AstCFunc::dump(std::ostream& str) const {
     if (activityBlock()) str << " [ACTIVITY]";
     if (activityOutline()) str << " [ACTIVITYOUTLINE]";
     if (activityRegion()) str << " [ACTIVITYREGION=" << activityRegion() << "]";
+    if (activityCone()) str << " [ACTIVITYCONE=" << activityCone() << "]";
+    if (!activityGroups().empty()) {
+        str << " [ACTIVITYGROUPS=" << activityGroups().size() << "]";
+    }
     if (isConst().isKnown()) str << (isConst().trueKnown() ? " [CONST]" : " [!CONST]");
     if (m_cost) str << " cost=" << m_cost;
     if (!m_rtnType.empty()) str << " rt=" << m_rtnType;
@@ -935,6 +947,10 @@ void AstCFunc::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, activityBlock);
     dumpJsonBoolFuncIf(str, activityOutline);
     if (activityRegion()) dumpJsonNum(str, "activityRegion", activityRegion());
+    if (activityCone()) dumpJsonNum(str, "activityCone", activityCone());
+    if (!activityGroups().empty()) {
+        dumpJsonNum(str, "activityGroups", activityGroups().size());
+    }
     dumpJsonStr(str, "isConst", isConst().ascii());
     dumpJsonNum(str, "cost", m_cost);
     dumpJsonStr(str, "ifdef", ifdef());
