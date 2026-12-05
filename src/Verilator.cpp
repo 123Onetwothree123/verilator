@@ -19,6 +19,7 @@
 #include "V3Active.h"
 #include "V3ActiveTop.h"
 #include "V3Activity.h"
+#include "V3ActivityBitsplit.h"
 #include "V3ActivityHoist.h"
 #include "V3ActivityOutline.h"
 #include "V3Assert.h"
@@ -482,6 +483,9 @@ static void process() {
                 V3Timing::timingAll(v3Global.rootp());
             }
 
+            if (v3Global.opt.optActivityBitsplitStats()) {
+                V3ActivityBitsplit::statsAll(v3Global.rootp());
+            }
             V3ActivityHoist::hoistAll(v3Global.rootp());
             V3ActivityOutline::combAll(v3Global.rootp());
 

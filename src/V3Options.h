@@ -316,6 +316,7 @@ private:
     bool m_optActivityOutlineStats = false;  // main switch: --opt-activity-outline-stats
     bool m_optActivityComb = false;  // main switch: --opt-activity-comb
     bool m_optActivityCone = false;  // main switch: --opt-activity-cone
+    bool m_optActivityBitsplitStats = false;  // main switch: --opt-activity-bitsplit-stats
     bool m_outFormatOk = false;     // main switch: --cc, --sc or --sp was specified
     bool m_pedantic = false;        // main switch: --Wpedantic
     bool m_pinsInoutEnables = false;// main switch: --pins-inout-enables
@@ -661,6 +662,7 @@ public:
     bool optActivityOutlineStats() const { return m_optActivityOutlineStats; }
     bool optActivityComb() const { return m_optActivityComb; }
     bool optActivityCone() const { return m_optActivityCone; }
+    bool optActivityBitsplitStats() const { return m_optActivityBitsplitStats; }
     bool outFormatOk() const { return m_outFormatOk; }
     bool jsonOnly() const { return m_jsonOnly; }
     bool keepTempFiles() const { return (V3Error::debugDefault() != 0); }

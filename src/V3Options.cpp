@@ -1700,6 +1700,8 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
 
     DECL_OPTION("-o", Set, &m_exeName);
     DECL_OPTION("-opt-activity", OnOff, &m_optActivity);
+    DECL_OPTION("-opt-activity-bitsplit-stats", OnOff, &m_optActivityBitsplitStats)
+        .undocumented();
     DECL_OPTION("-opt-activity-group", CbVal, [this, fl](const char* valp) {
         m_optActivityGroup = std::atoi(valp);
         if (m_optActivityGroup < 1) {

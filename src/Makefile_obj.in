@@ -241,6 +241,7 @@ RAW_OBJS_PCH_ASTNOMT = \
   V3Active.o \
   V3ActiveTop.o \
   V3Activity.o \
+  V3ActivityBitsplit.o \
   V3ActivityHoist.o \
   V3ActivityOutline.o \
   V3Assert.o \
