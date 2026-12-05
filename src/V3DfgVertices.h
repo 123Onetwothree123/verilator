@@ -56,6 +56,8 @@ class DfgVertexVar VL_NOT_FINAL : public DfgVertex {
     // for. It might point to m_vscp itself to indicate it's a temporary without an associated
     // input AstVarScope.
     AstVarScope* m_tmpForp = nullptr;
+    int m_activityRegion = 0;  // Activity region id, 0 when not a region
+    uint32_t m_activityRank = 0;  // Order within the region, for AST assignment order
 
 protected:
     DfgVertexVar(DfgGraph& dfg, VDfgType type, AstVarScope* vscp)
@@ -100,6 +102,12 @@ public:
     // 'nodep()' if it's a temporary with no associated original Ast variable.
     AstVarScope* tmpForp() const { return m_tmpForp; }
     void tmpForp(AstVarScope* nodep) { m_tmpForp = nodep; }
+
+    // Activity region this driven variable belongs to, 0 when none
+    int activityRegion() const { return m_activityRegion; }
+    void activityRegion(int region) { m_activityRegion = region; }
+    uint32_t activityRank() const { return m_activityRank; }
+    void activityRank(uint32_t rank) { m_activityRank = rank; }
 
     // Location of driver of variable (only used if 'srcp' is not a splice)
     FileLine* driverFileLine() const { return m_driverFileLine; }

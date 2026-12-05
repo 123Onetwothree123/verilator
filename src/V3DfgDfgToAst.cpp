@@ -32,6 +32,11 @@
 #include "V3DfgPasses.h"
 #include "V3UniqueNames.h"
 
+#include <algorithm>
+#include <map>
+#include <utility>
+#include <vector>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 namespace {
@@ -100,6 +105,8 @@ class DfgToAstVisitor final : DfgVisitor {
     AstNodeExpr* m_resultp = nullptr;  // The result node of the current traversal
     AstAlways* m_alwaysp = nullptr;  // Process to add assignments to, if have a default driver
     AstActive* m_activep = nullptr;  // The AstNodeModule or AstActive to insert assigns into
+    // Activity region process, one per (region, scope)
+    std::map<std::pair<int, AstScope*>, AstAlways*> m_regionAlwaysps;
 
     // METHODS
     static AstActive* getCombActive(AstScope* scopep) {
@@ -190,6 +197,45 @@ class DfgToAstVisitor final : DfgVisitor {
         createAssignment(flp, lhsp->cloneTreePure(false), driverp);
     }
 
+    AstAlways* regionAlways(int region, AstScope* scopep, FileLine* flp) {
+        const std::pair<int, AstScope*> key{region, scopep};
+        const auto it = m_regionAlwaysps.find(key);
+        if (it != m_regionAlwaysps.end()) return it->second;
+        AstActive* const activep = getCombActive(scopep);
+        AstAlways* const alwaysp = new AstAlways{flp, VAlwaysKwd::ALWAYS_COMB, nullptr};
+        alwaysp->activityRegion(region);
+        alwaysp->activityNext(true);
+        alwaysp->activityOutline(true);
+        activep->addProcsp(alwaysp);
+        m_regionAlwaysps.emplace(key, alwaysp);
+        return alwaysp;
+    }
+
+    void renderVar(DfgVertexVar& vtx, AstAlways* regionAlwaysp) {
+        ++m_ctx.m_outputVariables;
+        FileLine* const flp = vtx.driverFileLine() ? vtx.driverFileLine() : vtx.fileline();
+        AstVarRef* const lhsp = new AstVarRef{flp, vtx.vscp(), VAccess::WRITE};
+
+        VL_RESTORER(m_activep);
+        m_activep = getCombActive(vtx.vscp()->scopep());
+
+        VL_RESTORER(m_alwaysp);
+        m_alwaysp = regionAlwaysp;
+        if (!m_alwaysp) {
+            if (DfgVertex* const defaultp = vtx.defaultp()) {
+                ++m_ctx.m_outputVariablesWithDefault;
+                m_alwaysp = new AstAlways{vtx.fileline(), VAlwaysKwd::ALWAYS_COMB, nullptr};
+                m_activep->addProcsp(m_alwaysp);
+                createAssignment(vtx.fileline(), lhsp->cloneTreePure(false), defaultp);
+            }
+        } else if (DfgVertex* const defaultp = vtx.defaultp()) {
+            createAssignment(vtx.fileline(), lhsp->cloneTreePure(false), defaultp);
+        }
+
+        convertDriver(flp, lhsp, vtx.srcp());
+        VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
+    }
+
     // VISITORS
     void visit(DfgVertex* vtxp) override {  // LCOV_EXCL_START
         vtxp->v3fatalSrc("Unhandled DfgVertex: " << vtxp->typeName());
@@ -256,38 +302,34 @@ class DfgToAstVisitor final : DfgVisitor {
         // regularized, so we only need to render variable assignments and update Ast references.
 
         // Render variable assignments
+        std::map<int, std::vector<DfgVertexVar*>> regionVars;
         for (DfgVertexVar& vtx : dfg.varVertices()) {
             // If there is no driver (this vertex is an input to the graph), then nothing to do.
             if (!vtx.srcp()) {
                 UASSERT_OBJ(!vtx.defaultp(), &vtx, "Only default driver on variable");
                 continue;
             }
-
-            ++m_ctx.m_outputVariables;
-
-            // Render variable assignments
-            FileLine* const flp = vtx.driverFileLine() ? vtx.driverFileLine() : vtx.fileline();
-            AstVarRef* const lhsp = new AstVarRef{flp, vtx.vscp(), VAccess::WRITE};
-
-            // Add it to the scope holding the target variable
-            VL_RESTORER(m_activep);
-            m_activep = getCombActive(vtx.vscp()->scopep());
-
-            // If there is a default value, render all drivers under an AstAlways
-            VL_RESTORER(m_alwaysp);
-            if (DfgVertex* const defaultp = vtx.defaultp()) {
-                ++m_ctx.m_outputVariablesWithDefault;
-                m_alwaysp = new AstAlways{vtx.fileline(), VAlwaysKwd::ALWAYS_COMB, nullptr};
-                m_activep->addProcsp(m_alwaysp);
-                // The default assignment needs to go first
-                createAssignment(vtx.fileline(), lhsp->cloneTreePure(false), defaultp);
+            if (const int region = vtx.activityRegion()) {
+                regionVars[region].emplace_back(&vtx);
+                continue;
             }
+            renderVar(vtx, nullptr);
+        }
 
-            // Render the drivers
-            convertDriver(flp, lhsp, vtx.srcp());
-
-            // convetDriver always clones lhsp
-            VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
+        // Render each activity region as one process per scope. The cone marker
+        // keeps all vertices of a region in one scope.
+        for (auto& pair : regionVars) {
+            std::vector<DfgVertexVar*>& vars = pair.second;
+            std::sort(vars.begin(), vars.end(),
+                      [](const DfgVertexVar* ap, const DfgVertexVar* bp) {
+                          if (ap->activityRank() != bp->activityRank()) {
+                              return ap->activityRank() < bp->activityRank();
+                          }
+                          return ap->vscp()->name() < bp->vscp()->name();
+                      });
+            AstAlways* const regionp = regionAlways(pair.first, vars.front()->vscp()->scopep(),
+                                                    vars.front()->fileline());
+            for (DfgVertexVar* const varp : vars) renderVar(*varp, regionp);
         }
 
         // Update Ast References

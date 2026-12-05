@@ -145,6 +145,19 @@ public:
         m_triggers[senTreep] = std::move(triggers);
     }
 
+    // Delete processes matching the predicate
+    template <typename Pred>
+    void removeIf(Pred pred) {
+        for (auto it = m_processes.begin(); it != m_processes.end();) {
+            if (pred(*it)) {
+                it->m_procp->deleteTree();
+                it = m_processes.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
     // Create copy, with the processes cloned
     ProcessList clone() const {
         ProcessList result;

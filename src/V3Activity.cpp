@@ -921,6 +921,8 @@ class ActivityInstrumenter final {
                     bool sawSelf = false;
                     for (const AstCFunc* const writerp : wit->second) {
                         if (writerp == group.m_funcp
+                            || (group.m_outline && group.m_funcp->activityRegion() != 0
+                                && writerp->activityRegion() == group.m_funcp->activityRegion())
                             || (group.m_outline && isSettleFunc(writerp))) {
                             sawSelf = true;
                         } else if (!m_onceFuncs.count(writerp)) {

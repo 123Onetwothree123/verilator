@@ -374,6 +374,12 @@ void createSettle(AstNetlist* netlistp, AstCFunc* const initFuncp, SenExprBuilde
     // Clone, because ordering is destructive, but we still need them for the other regions
     ProcessList comb = logicClasses.m_comb.clone();
     ProcessList hybrid = logicClasses.m_hybrid.clone();
+    const auto isActivityRegion = [](const Process& process) {
+        const AstAlways* const alwaysp = VN_CAST(process.m_procp, Always);
+        return alwaysp && alwaysp->activityRegion() != 0;
+    };
+    comb.removeIf(isActivityRegion);
+    hybrid.removeIf(isActivityRegion);
 
     // We have an extra trigger denoting this is the first iteration of the settle loop
     TriggerKit::ExtraTriggers extraTriggers;

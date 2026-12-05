@@ -604,11 +604,13 @@ void AstAlways::dump(std::ostream& str) const {
     if (keyword() != VAlwaysKwd::ALWAYS) str << " [" << keyword().ascii() << "]";
     if (activityNext()) str << " [ACTIVITYNEXT]";
     if (activityOutline()) str << " [ACTIVITYOUTLINE]";
+    if (activityRegion()) str << " [ACTIVITYREGION=" << activityRegion() << "]";
 }
 void AstAlways::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "keyword", keyword().ascii());
     dumpJsonBoolFuncIf(str, activityNext);
     dumpJsonBoolFuncIf(str, activityOutline);
+    if (activityRegion()) dumpJsonNum(str, "activityRegion", activityRegion());
     dumpJsonGen(str);
 }
 const char* AstAnd::widthMismatch() const VL_MT_STABLE {
@@ -904,6 +906,7 @@ void AstCFunc::dump(std::ostream& str) const {
     if (voidSelf()) str << " [VOIDSELF]";
     if (activityBlock()) str << " [ACTIVITY]";
     if (activityOutline()) str << " [ACTIVITYOUTLINE]";
+    if (activityRegion()) str << " [ACTIVITYREGION=" << activityRegion() << "]";
     if (isConst().isKnown()) str << (isConst().trueKnown() ? " [CONST]" : " [!CONST]");
     if (m_cost) str << " cost=" << m_cost;
     if (!m_rtnType.empty()) str << " rt=" << m_rtnType;
@@ -931,6 +934,7 @@ void AstCFunc::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, voidSelf);
     dumpJsonBoolFuncIf(str, activityBlock);
     dumpJsonBoolFuncIf(str, activityOutline);
+    if (activityRegion()) dumpJsonNum(str, "activityRegion", activityRegion());
     dumpJsonStr(str, "isConst", isConst().ascii());
     dumpJsonNum(str, "cost", m_cost);
     dumpJsonStr(str, "ifdef", ifdef());
