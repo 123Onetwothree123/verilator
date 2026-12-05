@@ -86,6 +86,14 @@ bool isExternallyWritable(const AstVarScope* vscp) {
            || varp->isInout() || varp->isWrittenByDpi();
 }
 
+// The settle region is an always-active replica of combinational logic. For
+// outlined combinational regions, whose inputs are restricted to registers,
+// the settle copy computes the same value from the same inputs and does not
+// make the normal block multi-writer.
+bool isSettleFunc(const AstCFunc* funcp) {
+    return funcp->name().find("_stl_") != std::string::npos;
+}
+
 //######################################################################
 // Activity access visitor
 //
@@ -706,8 +714,14 @@ class ActivityInstrumenter final {
             }
             buildSingleGroup(m_plans.back());
         } else {
-            if (funcp->activityOutline()) m_plans.back().m_outline = true;
-            buildPlanGroups(m_plans.back());
+            if (funcp->activityOutline() && !m_atomic) {
+                m_plans.back().m_inputGated = true;
+                m_plans.back().m_outline = true;
+                buildSingleGroup(m_plans.back());
+            } else {
+                if (funcp->activityOutline()) m_plans.back().m_outline = true;
+                buildPlanGroups(m_plans.back());
+            }
         }
         funcSet.emplace(funcp);
         return true;
@@ -906,7 +920,8 @@ class ActivityInstrumenter final {
                     }
                     bool sawSelf = false;
                     for (const AstCFunc* const writerp : wit->second) {
-                        if (writerp == group.m_funcp) {
+                        if (writerp == group.m_funcp
+                            || (group.m_outline && isSettleFunc(writerp))) {
                             sawSelf = true;
                         } else if (!m_onceFuncs.count(writerp)) {
                             group.m_seed = true;

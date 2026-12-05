@@ -483,6 +483,7 @@ static void process() {
             }
 
             V3ActivityHoist::hoistAll(v3Global.rootp());
+            V3ActivityOutline::combAll(v3Global.rootp());
 
             // Create delayed assignments
             // This creates lots of duplicate ACTIVES so ActiveTop needs to be after this step.

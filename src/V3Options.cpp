@@ -1716,6 +1716,13 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
             fl->v3error("--opt-activity-outline-group must be >= 1: '" << valp << "'.");
         }
     }).undocumented();
+    DECL_OPTION("-opt-activity-comb", OnOff, &m_optActivityComb).undocumented();
+    DECL_OPTION("-opt-activity-comb-min", CbVal, [this, fl](const char* valp) {
+        m_optActivityCombMin = std::atoi(valp);
+        if (m_optActivityCombMin < 1) {
+            fl->v3error("--opt-activity-comb-min must be >= 1: '" << valp << "'.");
+        }
+    }).undocumented();
     DECL_OPTION("-order-clock-delay", CbOnOff, [fl](bool /*flag*/) {
         fl->v3warn(DEPRECATED, "Option order-clock-delay is deprecated and has no effect.");
     }).undocumented();

@@ -314,6 +314,7 @@ private:
     bool m_optActivityNba = false;    // main switch: --opt-activity-nba
     bool m_optActivityOutline = false;  // main switch: --opt-activity-outline
     bool m_optActivityOutlineStats = false;  // main switch: --opt-activity-outline-stats
+    bool m_optActivityComb = false;  // main switch: --opt-activity-comb
     bool m_outFormatOk = false;     // main switch: --cc, --sc or --sp was specified
     bool m_pedantic = false;        // main switch: --Wpedantic
     bool m_pinsInoutEnables = false;// main switch: --pins-inout-enables
@@ -391,6 +392,7 @@ private:
     int         m_moduleRecursion = 100;  // main switch: --module-recursion-depth
     int         m_optActivityGroup = 48;  // main switch: --opt-activity-group
     int         m_optActivityOutlineGroup = 48;  // main switch: --opt-activity-outline-group
+    int         m_optActivityCombMin = 32;  // main switch: --opt-activity-comb-min
     int         m_outputGroups = -1;  // main switch: --output-groups
     int64_t     m_outputGroupsSize = 512 * 1024 * 1024;  // main switch: --output-groups-size
     int         m_outputSplit = 20000;  // main switch: --output-split
@@ -655,6 +657,7 @@ public:
     bool optActivityNba() const { return m_optActivityNba; }
     bool optActivityOutline() const { return m_optActivityOutline; }
     bool optActivityOutlineStats() const { return m_optActivityOutlineStats; }
+    bool optActivityComb() const { return m_optActivityComb; }
     bool outFormatOk() const { return m_outFormatOk; }
     bool jsonOnly() const { return m_jsonOnly; }
     bool keepTempFiles() const { return (V3Error::debugDefault() != 0); }
@@ -716,6 +719,7 @@ public:
     int moduleRecursionDepth() const { return m_moduleRecursion; }
     int optActivityGroup() const { return m_optActivityGroup; }
     int optActivityOutlineGroup() const { return m_optActivityOutlineGroup; }
+    int optActivityCombMin() const { return m_optActivityCombMin; }
     int outputSplit() const { return m_outputSplit; }
     int outputSplitCFuncs() const { return m_outputSplitCFuncs; }
     uint32_t outputSplitRtmdLog2() const { return m_outputSplitRtmdLog2; }

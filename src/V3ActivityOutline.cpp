@@ -691,6 +691,205 @@ std::array<uint64_t, 8> OutlineBlock::s_rhsFails{};
 uint64_t OutlineBlock::s_blockingAssigns = 0;
 
 //######################################################################
+// Combinational region marking
+//
+// The first round showed that NBA right-hand sides are only a small part of
+// the total design cost. Combinational always blocks are the larger target.
+// Unlike the NBA case, no statements need to move: an eligible block already
+// is a region, so just mark it and let V3Order/V3Activity emit and gate it.
+
+class CombAccessVisitor final : public VNVisitorConst {
+    VscpSet& m_reads;  // Variables read by the block
+    VscpSet& m_writes;  // Variables written by the block
+    std::unordered_map<AstVarScope*, uint32_t>& m_writeCounts;  // Writes per target
+    bool m_ok = true;
+
+    void visit(AstNodeVarRef* nodep) override {
+        AstVarScope* const vscp = nodep->varScopep();
+        if (!vscp || vscp->varp()->isFuncLocal()) {
+            m_ok = false;
+            return;
+        }
+        if (nodep->access().isWriteOrRW()) {
+            m_writes.emplace(vscp);
+            ++m_writeCounts[vscp];
+        }
+        if (nodep->access().isReadOrRW()) m_reads.emplace(vscp);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    CombAccessVisitor(AstNode* nodep, VscpSet& reads, VscpSet& writes,
+                      std::unordered_map<AstVarScope*, uint32_t>& writeCounts)
+        : m_reads{reads}
+        , m_writes{writes}
+        , m_writeCounts{writeCounts} {
+        iterateConst(nodep);
+    }
+    bool ok() const { return m_ok; }
+};
+
+class CombImpureVisitor final : public VNVisitorConst {
+    bool m_impure = false;
+
+    void visit(AstNodeCCall* nodep) override { m_impure = true; }
+    void visit(AstCMethodHard* nodep) override { m_impure = true; }
+    void visit(AstCStmt* nodep) override { m_impure = true; }
+    void visit(AstFuncRef* nodep) override { m_impure = true; }
+    void visit(AstRand* nodep) override { m_impure = true; }
+    void visit(AstRandRNG* nodep) override { m_impure = true; }
+    void visit(AstTime* nodep) override { m_impure = true; }
+    void visit(AstFork* nodep) override { m_impure = true; }
+    void visit(AstLoop* nodep) override { m_impure = true; }
+    void visit(AstForeach* nodep) override { m_impure = true; }
+    void visit(AstRepeat* nodep) override { m_impure = true; }
+    void visit(AstDisable* nodep) override { m_impure = true; }
+    void visit(AstRandCase* nodep) override { m_impure = true; }
+    void visit(AstRandSequence* nodep) override { m_impure = true; }
+    void visit(AstNode* nodep) override {
+        if (m_impure) return;
+        if (nodep->isTimingControl() || nodep->isOutputter()) {
+            m_impure = true;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    explicit CombImpureVisitor(AstNode* nodep) { iterateConst(nodep); }
+    bool impure() const { return m_impure; }
+};
+
+class ClockedWriteVisitor final : public VNVisitorConst {
+    VscpSet& m_writes;  // Variables written by clocked processes
+
+    void visit(AstActive* nodep) override {
+        if (!nodep->sentreep() || !nodep->sentreep()->hasClocked()) return;
+        for (AstNodeProcedure* procp = nodep->procsp(); procp;
+             procp = VN_AS(procp->nextp(), NodeProcedure)) {
+            procp->foreach([this](const AstNodeVarRef* refp) {
+                if (refp->access().isWriteOrRW()) m_writes.emplace(refp->varScopep());
+            });
+        }
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    ClockedWriteVisitor(AstNetlist* nodep, VscpSet& writes)
+        : m_writes{writes} {
+        iterateConst(nodep);
+    }
+};
+
+class CombBlockMarker final {
+    AstAlways* const m_alwaysp;  // Block to consider
+    const std::unordered_map<const AstVarScope*, uint32_t>& m_globalWrites;
+    const VscpSet& m_clockedWrites;  // Registers written by clocked logic
+    const uint32_t m_minInstrs;
+
+public:
+    CombBlockMarker(AstAlways* alwaysp,
+                    const std::unordered_map<const AstVarScope*, uint32_t>& globalWrites,
+                    const VscpSet& clockedWrites, uint32_t minInstrs)
+        : m_alwaysp{alwaysp}
+        , m_globalWrites{globalWrites}
+        , m_clockedWrites{clockedWrites}
+        , m_minInstrs{minInstrs} {}
+
+    bool apply() {
+        AstNodeStmt* const stmtsp = m_alwaysp->stmtsp();
+        if (!stmtsp) return false;
+        if (m_alwaysp->activityNext() || m_alwaysp->activityOutline()) return false;
+
+        VscpSet reads;
+        VscpSet writes;
+        std::unordered_map<AstVarScope*, uint32_t> writeCounts;
+        CombAccessVisitor accessVisitor{stmtsp, reads, writes, writeCounts};
+        if (!accessVisitor.ok() || reads.empty() || writes.empty()) return false;
+        if (CombImpureVisitor{stmtsp}.impure()) return false;
+        // Delayed assignments mean this is not a pure combinational block.
+        bool hasDly = false;
+        stmtsp->foreach([&hasDly](const AstAssignDly*) { hasDly = true; });
+        if (hasDly) return false;
+
+        for (AstVarScope* const vscp : reads) {
+            if (!isComparableVar(vscp)) return false;
+            // Clocked-stage cones: inputs must be registers written by clocked
+            // logic, or primary input ports (stable during one eval).
+            if (!m_clockedWrites.count(vscp) && !vscp->varp()->isPrimaryInish()) return false;
+        }
+        for (AstVarScope* const vscp : writes) {
+            if (!isComparableVar(vscp)) return false;
+            // A value that is read and written in the same block is a local
+            // temporary or a combinational loop; leave those alone.
+            if (reads.count(vscp)) return false;
+            const auto wit = m_globalWrites.find(vscp);
+            const uint32_t total = wit == m_globalWrites.end() ? 0 : wit->second;
+            const auto bit = writeCounts.find(vscp);
+            const uint32_t here = bit == writeCounts.end() ? 0 : bit->second;
+            if (total != here) return false;
+        }
+        if (static_cast<uint32_t>(stmtsp->nodeCount()) < m_minInstrs) return false;
+
+        m_alwaysp->activityNext(true);
+        m_alwaysp->activityOutline(true);
+        return true;
+    }
+};
+
+class CombMarkVisitor final : public VNVisitor {
+    const std::unordered_map<const AstVarScope*, uint32_t>& m_globalWrites;
+    const VscpSet& m_clockedWrites;
+    const uint32_t m_minInstrs;
+
+    void visit(AstActive* nodep) override {
+        // Only pure combinational processes. Hybrid logic is part of breaking
+        // combinational loops and must keep its scheduled convergence path.
+        if (!nodep->sentreep()) return;
+        const AstSenTree* const sentreep = nodep->sentreep();
+        if (sentreep->hasClocked() || sentreep->hasHybrid() || !sentreep->hasCombo()) return;
+        std::vector<AstAlways*> alwaysps;
+        for (AstNodeProcedure* procp = nodep->procsp(); procp;
+             procp = VN_AS(procp->nextp(), NodeProcedure)) {
+            if (AstAlways* const alwaysp = VN_CAST(procp, Always)) alwaysps.emplace_back(alwaysp);
+        }
+        for (AstAlways* const alwaysp : alwaysps) {
+            if (alwaysp->keyword() != VAlwaysKwd::ALWAYS
+                && alwaysp->keyword() != VAlwaysKwd::ALWAYS_COMB
+                && alwaysp->keyword() != VAlwaysKwd::ALWAYS_STAR
+                && alwaysp->keyword() != VAlwaysKwd::CONT_ASSIGN) {
+                continue;
+            }
+            ++s_blocks;
+            CombBlockMarker marker{alwaysp, m_globalWrites, m_clockedWrites, m_minInstrs};
+            if (marker.apply()) {
+                ++s_marked;
+                s_markedInstrs += alwaysp->stmtsp()->nodeCount();
+            }
+        }
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    static uint64_t s_blocks;
+    static uint64_t s_marked;
+    static uint64_t s_markedInstrs;
+
+    CombMarkVisitor(AstNetlist* nodep,
+                    const std::unordered_map<const AstVarScope*, uint32_t>& globalWrites,
+                    const VscpSet& clockedWrites, uint32_t minInstrs)
+        : m_globalWrites{globalWrites}
+        , m_clockedWrites{clockedWrites}
+        , m_minInstrs{minInstrs} {
+        iterate(nodep);
+    }
+};
+
+uint64_t CombMarkVisitor::s_blocks = 0;
+uint64_t CombMarkVisitor::s_marked = 0;
+uint64_t CombMarkVisitor::s_markedInstrs = 0;
+
+//######################################################################
 // Netlist visitor
 class OutlineVisitor final : public VNVisitor {
     const std::unordered_map<const AstVarScope*, uint32_t>& m_globalWrites;
@@ -749,4 +948,25 @@ void V3ActivityOutline::outlineAll(AstNetlist* nodep) {
     OutlineVisitor{nodep, globalWrites, transform};
     OutlineBlock::addStats();
     V3Global::dumpCheckGlobalTree("activity_outline", 0, dumpTreeEitherLevel() >= 6);
+}
+
+void V3ActivityOutline::combAll(AstNetlist* nodep) {
+    if (!v3Global.opt.optActivityComb() || !v3Global.opt.optActivity()) return;
+    // Serial only for now; the MTask partitioner has no region ownership
+    // metadata for combinational blocks.
+    if (v3Global.opt.mtasks()) {
+        UINFO(1, "ActivityComb: skipped for multi-threaded build");
+        return;
+    }
+    UINFO(2, __FUNCTION__ << ":");
+    std::unordered_map<const AstVarScope*, uint32_t> globalWrites;
+    WriteCountVisitor{nodep, globalWrites};
+    VscpSet clockedWrites;
+    ClockedWriteVisitor{nodep, clockedWrites};
+    CombMarkVisitor{nodep, globalWrites, clockedWrites,
+                    static_cast<uint32_t>(v3Global.opt.optActivityCombMin())};
+    V3Stats::addStat("ActivityComb, Blocks scanned", CombMarkVisitor::s_blocks);
+    V3Stats::addStat("ActivityComb, Marked blocks", CombMarkVisitor::s_marked);
+    V3Stats::addStat("ActivityComb, Marked instrs", CombMarkVisitor::s_markedInstrs);
+    V3Global::dumpCheckGlobalTree("activity_comb", 0, dumpTreeEitherLevel() >= 6);
 }

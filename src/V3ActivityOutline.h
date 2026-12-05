@@ -26,6 +26,8 @@ class V3ActivityOutline final {
 public:
     // Outline eligible clocked NBA right-hand sides into separate activity blocks
     static void outlineAll(AstNetlist* nodep) VL_MT_DISABLED;
+    // Mark eligible combinational always blocks as activity regions
+    static void combAll(AstNetlist* nodep) VL_MT_DISABLED;
 };
 
 #endif  // Guard
