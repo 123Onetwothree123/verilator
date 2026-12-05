@@ -140,16 +140,7 @@ public:
 //######################################################################
 // Test whether an expression can be evaluated unconditionally in a separate
 // clocked block. On success, collect its read set.
-enum class RhsFail : uint8_t {
-    NONE,
-    ACCESS,
-    LOCAL,
-    TRIGGER,
-    BLOCKING,
-    TYPE,
-    EXTERNAL,
-    IMPURE
-};
+enum class RhsFail : uint8_t { NONE, ACCESS, LOCAL, TRIGGER, BLOCKING, TYPE, EXTERNAL, IMPURE };
 
 class RhsVisitor final : public VNVisitorConst {
     bool m_ok = true;
@@ -335,7 +326,7 @@ class OutlineBlock final {
         candidate.m_index = static_cast<uint32_t>(m_candidates.size());
         candidate.m_cost = std::max<uint64_t>(1, candidate.m_rhsp->nodeCount());
         RhsVisitor rhsVisitor{candidate.m_rhsp, candidate.m_reads, m_clockTriggers,
-                          m_blockingWrites};
+                              m_blockingWrites};
         if (!rhsVisitor.ok()) {
             ++m_skippedRhs;
             ++m_rhsFails[static_cast<size_t>(rhsVisitor.failReason())];

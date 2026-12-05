@@ -931,7 +931,9 @@ class ActivityInstrumenter final {
                 // a representation that can be compared cheaply.
                 uint64_t bits = 0;
                 for (AstVarScope* const vscp : group.m_inputs) {
-                    if (!isComparableVar(vscp)) {
+                    const bool comparable
+                        = group.m_outline ? isComparableVar(vscp) : isTrackedVar(vscp);
+                    if (!comparable) {
                         group.m_seed = true;
                         break;
                     }
