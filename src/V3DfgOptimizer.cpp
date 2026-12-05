@@ -44,13 +44,6 @@ namespace {
 using VscpSet = std::unordered_set<AstVarScope*>;
 
 //######################################################################
-// FF-boundary activity regions
-//
-// A region is a connected set of driven DFG variables, partitioned into
-// supernodes of a bounded operation count. Leaves are variables with no driver
-// in the DFG (register state / primary inputs) or DfgPrev vertices. Each
-// supernode is emitted as one AstAlways per AstScope, so it becomes one
-// V3Order logic vertex / one V3Activity input-gated group.
 
 class DfgConeMarker final {
     struct DepInfo final {
@@ -611,8 +604,6 @@ public:
 };
 
 //######################################################################
-// Collect values read by clocked/hybrid logic. Regions writing them are on a
-// trigger/clock path and must not be gated.
 
 class ClockedReadVisitor final : public VNVisitorConst {
     VscpSet& m_reads;
@@ -634,7 +625,6 @@ public:
 };
 
 //######################################################################
-// Clear region marks that write values consumed by clocked/hybrid logic.
 
 class ClearUnsafeRegionsVisitor final : public VNVisitor {
     const VscpSet& m_clockedReads;

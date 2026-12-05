@@ -166,8 +166,6 @@ public:
             nextp = VN_AS(currp->nextp(), NodeStmt);
             // Unlink the current statement from the next statement (if any)
             if (nextp) nextp->unlinkFrBackWithNext();
-            // Split the function if too large, but not an outlined activity region,
-            // whose supernode boundaries are recorded as statement counts
             if (!suspendable && !m_emitActivityOutline && m_size >= m_splitSize) {
                 forceNewFunction();
             }
