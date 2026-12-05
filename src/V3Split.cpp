@@ -278,6 +278,8 @@ class SplitVisitor final : public VNVisitor {
     void visit(AstAlways* nodep) override {
         // Skip blocks created below
         if (nodep->user3()) return;
+        // Activity region blocks are already the desired granularity
+        if (nodep->activityNext()) return;
 
         UASSERT_OBJ(!m_graphp, nodep, "AstAlways should not nest");
         VL_RESTORER(m_graphp);

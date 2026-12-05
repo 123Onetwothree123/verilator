@@ -1708,6 +1708,14 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     }).undocumented();
     DECL_OPTION("-opt-activity-hoist", OnOff, &m_optActivityHoist);
     DECL_OPTION("-opt-activity-nba", OnOff, &m_optActivityNba);
+    DECL_OPTION("-opt-activity-outline", OnOff, &m_optActivityOutline).undocumented();
+    DECL_OPTION("-opt-activity-outline-stats", OnOff, &m_optActivityOutlineStats).undocumented();
+    DECL_OPTION("-opt-activity-outline-group", CbVal, [this, fl](const char* valp) {
+        m_optActivityOutlineGroup = std::atoi(valp);
+        if (m_optActivityOutlineGroup < 1) {
+            fl->v3error("--opt-activity-outline-group must be >= 1: '" << valp << "'.");
+        }
+    }).undocumented();
     DECL_OPTION("-order-clock-delay", CbOnOff, [fl](bool /*flag*/) {
         fl->v3warn(DEPRECATED, "Option order-clock-delay is deprecated and has no effect.");
     }).undocumented();

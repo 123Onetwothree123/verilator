@@ -629,6 +629,7 @@ class AstCFunc final : public AstNode {
     bool m_isProcessKill : 1;  // std::process::kill() method
     bool m_voidSelf : 1;  // Loose method taking its 'self' pointer as 'void* vlVoidSelf'
     bool m_activityBlock : 1;  // Emitted from an activity-hoisted process
+    bool m_activityOutline : 1;  // Emitted from an outlined activity region
     int m_cost;  // Function call cost
 public:
     AstCFunc(FileLine* fl, const string& name, AstScope* scopep, const string& rtnType = "")
@@ -663,6 +664,7 @@ public:
         m_isProcessKill = false;
         m_voidSelf = false;
         m_activityBlock = false;
+        m_activityOutline = false;
         m_cost = v3Global.opt.instrCountDpi();  // As proxy for unknown general DPI cost
     }
     ASTGEN_MEMBERS_AstCFunc;
@@ -675,6 +677,7 @@ public:
         return ((rtnTypeVoid() == asamep->rtnTypeVoid()) && (argTypes() == asamep->argTypes())
                 && isLoose() == asamep->isLoose() && voidSelf() == asamep->voidSelf()
                 && activityBlock() == asamep->activityBlock()
+                && activityOutline() == asamep->activityOutline()
                 && (!(dpiImportPrototype() || dpiExportImpl()) || name() == asamep->name()));
     }
     //
@@ -751,6 +754,8 @@ public:
     void isProcessKill(bool flag) { m_isProcessKill = flag; }
     bool activityBlock() const { return m_activityBlock; }
     void activityBlock(bool flag) { m_activityBlock = flag; }
+    bool activityOutline() const { return m_activityOutline; }
+    void activityOutline(bool flag) { m_activityOutline = flag; }
     // Special methods
     bool emptyBody() const {
         return !keepIfEmpty() && !argsp() && !varsp() && !stmtsp() && !scopeNamep() && !isVirtual()
@@ -3641,6 +3646,7 @@ class AstAlways final : public AstNodeProcedure {
     // @astgen op1 := sentreep : Optional[AstSenTree] // Sensitivity list iff clocked
     VAlwaysKwd m_keyword;
     bool m_activityNext = false;  // True when this is a hoisted activity computation block
+    bool m_activityOutline = false;  // True when this is an outlined activity region block
 
 public:
     AstAlways(FileLine* fl, VAlwaysKwd keyword, AstSenTree* sentreep,
@@ -3658,9 +3664,12 @@ public:
     void keyword(VAlwaysKwd keyword) { m_keyword = keyword; }
     bool activityNext() const { return m_activityNext; }
     void activityNext(bool flag) { m_activityNext = flag; }
+    bool activityOutline() const { return m_activityOutline; }
+    void activityOutline(bool flag) { m_activityOutline = flag; }
     bool sameNode(const AstNode* samep) const override {
         const AstAlways* const asamep = VN_DBG_AS(samep, Always);
-        return keyword() == asamep->keyword() && activityNext() == asamep->activityNext();
+        return keyword() == asamep->keyword() && activityNext() == asamep->activityNext()
+               && activityOutline() == asamep->activityOutline();
     }
 };
 class AstAlwaysObserved final : public AstNodeProcedure {

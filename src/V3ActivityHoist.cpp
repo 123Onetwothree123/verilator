@@ -417,6 +417,8 @@ class ActivityHoistVisitor final : public VNVisitor {
     }
 
     void tryHoist(AstAlways* alwaysp, AstActive* activep) {
+        // Region blocks are already the desired granularity
+        if (alwaysp->activityNext()) return;
         m_ok = true;
         m_nbas.clear();
         m_moveds.clear();

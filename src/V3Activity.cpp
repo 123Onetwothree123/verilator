@@ -65,6 +65,14 @@ bool isTrackedVar(const AstVarScope* vscp) {
     return dtypep && dtypep->isIntegralOrPacked() && !dtypep->isFourstate() && dtypep->width() > 0;
 }
 
+// Input shadows only need a cheap equality comparison, so 4-state integral
+// values can participate too. Aggregates and dynamic types cannot.
+bool isComparableVar(const AstVarScope* vscp) {
+    const AstBasicDType* const dtypep = VN_CAST(vscp->dtypep()->skipRefp(), BasicDType);
+    return dtypep && dtypep->isIntegralOrPacked() && dtypep->width() > 0
+           && dtypep->width() <= 4096;
+}
+
 bool isExternallyVisible(const AstVarScope* vscp) {
     const AstVar* const varp = vscp->varp();
     return varp->isSigPublic() || varp->isSigModPublic() || varp->isSigUserRdPublic()
@@ -342,6 +350,7 @@ struct Group final {
     bool m_trackChanges = false;  // True when outputs may activate successors
     bool m_runPropagate = false;  // True when the group propagates changes
     bool m_activityBlock = false;  // True when the group is a hoisted clocked block
+    bool m_outline = false;  // True when the group is an outlined activity region
 };
 
 struct CfuncPlan final {
@@ -351,6 +360,7 @@ struct CfuncPlan final {
     AstVarScope* m_initVscp = nullptr;  // First-call flag
     AstVarScope* m_chgVscp = nullptr;  // Change flag used by the function
     bool m_inputGated = false;  // True when groups compare their own inputs
+    bool m_outline = false;  // True when the plan is an outlined activity region
 };
 
 class ActivityInstrumenter final {
@@ -578,6 +588,7 @@ class ActivityInstrumenter final {
             group.m_region = plan.m_region;
             group.m_funcp = plan.m_funcp;
             group.m_inputGated = plan.m_inputGated;
+            group.m_outline = plan.m_outline;
             for (const size_t atomIndex : chunk) {
                 const Atom& atom = atoms[atomIndex];
                 if (plan.m_inputGated && atom.m_impure) group.m_seed = true;
@@ -647,6 +658,8 @@ class ActivityInstrumenter final {
         Group group;
         group.m_region = plan.m_region;
         group.m_funcp = plan.m_funcp;
+        group.m_inputGated = plan.m_inputGated;
+        group.m_outline = plan.m_outline;
         group.m_runPropagate = true;
         group.m_activityBlock = true;
         for (AstNodeStmt* stmtp = plan.m_funcp->stmtsp(); stmtp;
@@ -662,6 +675,7 @@ class ActivityInstrumenter final {
             group.m_stmtWrites.emplace_back(writes);
             group.m_stmtps.emplace_back(stmtp);
             group.m_assigns += assigns;
+            group.m_instrs += ActivityInstrVisitor{stmtp}.instrs();
         }
         for (AstVarScope* const vscp : group.m_writes) {
             if (isTrackedVar(vscp)) group.m_trackedWrites.emplace(vscp);
@@ -686,8 +700,13 @@ class ActivityInstrumenter final {
         plan.m_region = region;
         m_plans.emplace_back(std::move(plan));
         if (region == Region::NBA) {
+            if (funcp->activityOutline() && !m_atomic) {
+                m_plans.back().m_inputGated = true;
+                m_plans.back().m_outline = true;
+            }
             buildSingleGroup(m_plans.back());
         } else {
+            if (funcp->activityOutline()) m_plans.back().m_outline = true;
             buildPlanGroups(m_plans.back());
         }
         funcSet.emplace(funcp);
@@ -912,7 +931,7 @@ class ActivityInstrumenter final {
                 // a representation that can be compared cheaply.
                 uint64_t bits = 0;
                 for (AstVarScope* const vscp : group.m_inputs) {
-                    if (!isTrackedVar(vscp)) {
+                    if (!isComparableVar(vscp)) {
                         group.m_seed = true;
                         break;
                     }
@@ -920,7 +939,10 @@ class ActivityInstrumenter final {
                 }
                 const uint64_t words = (bits + ACTIVITY_WORD_BITS - 1) / ACTIVITY_WORD_BITS;
                 const uint64_t gateCost = words + group.m_inputs.size();
-                if (bits > 4096 || group.m_instrs < 64 || group.m_instrs < 16 * gateCost) {
+                if (bits > 4096) group.m_seed = true;
+                // The outline pass already applied its own ROI check. Existing
+                // input-gated NBA plans keep the conservative size threshold.
+                if (!group.m_outline && (group.m_instrs < 64 || group.m_instrs < 16 * gateCost)) {
                     group.m_seed = true;
                 }
                 continue;

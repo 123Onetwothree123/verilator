@@ -42,6 +42,8 @@ class V3OrderCFuncEmitter final {
     const bool m_slow;
     // Whether the current logic is activity-hoisted
     bool m_emitActivityBlock = false;
+    // Whether the current logic is an outlined activity region
+    bool m_emitActivityOutline = false;
     // Whether to split functions
     const bool m_split = v3Global.opt.outputSplitCFuncs();
     // Size of code emitted so in the current function - for splitting
@@ -133,7 +135,8 @@ public:
         const bool needsVlProcess = procp->needsVlProcess();
         const AstAlways* const alwaysp = VN_CAST(procp, Always);
         m_emitActivityBlock = alwaysp && alwaysp->activityNext();
-        if (m_emitActivityBlock) forceNewFunction();
+        m_emitActivityOutline = alwaysp && alwaysp->activityOutline();
+        if (m_emitActivityBlock || m_emitActivityOutline) forceNewFunction();
 
         // Put suspendable processes into individual functions on their own
         if (suspendable) forceNewFunction();
@@ -169,6 +172,7 @@ public:
                 m_funcp->isLoose(true);
                 m_funcp->slow(m_slow);
                 m_funcp->activityBlock(m_emitActivityBlock);
+                m_funcp->activityOutline(m_emitActivityOutline);
                 scopep->addBlocksp(m_funcp);
                 // Record function and sensitivity to call it with
                 m_result.emplace_back(m_funcp, domainp);
@@ -180,7 +184,7 @@ public:
         }
         // Put suspendable processes into individual functions on their own
         if (suspendable) forceNewFunction();
-        if (m_emitActivityBlock) forceNewFunction();
+        if (m_emitActivityBlock || m_emitActivityOutline) forceNewFunction();
     }
 };
 

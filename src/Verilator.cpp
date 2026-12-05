@@ -20,6 +20,7 @@
 #include "V3ActiveTop.h"
 #include "V3Activity.h"
 #include "V3ActivityHoist.h"
+#include "V3ActivityOutline.h"
 #include "V3Assert.h"
 #include "V3AssertElab.h"
 #include "V3AssertNfa.h"
@@ -421,6 +422,9 @@ static void process() {
             if (v3Global.opt.fBitblast()) V3BitBlast::bitBlastAll(v3Global.rootp());
 
             if (v3Global.opt.fLife()) V3Life::lifeAll(v3Global.rootp());
+
+            // Outline pure clocked NBA computation into activity regions
+            V3ActivityOutline::outlineAll(v3Global.rootp());
 
             // Split single ALWAYS blocks before making tables, so that a table is made for each
             // independent group of outputs, indexed by their own inputs only
