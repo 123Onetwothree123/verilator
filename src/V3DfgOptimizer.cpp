@@ -52,6 +52,7 @@ class DfgConeMarker final {
         std::vector<AstVarScope*> m_leaves;  // Undriven variables / DfgPrev
         uint32_t m_ops = 0;  // Operation vertices in the expression
         bool m_ok = true;  // False for unsupported constructs
+        bool m_hasPrev = false;  // Depends on a previous-evaluation value (cycle cut)
     };
 
     DfgGraph& m_dfg;  // Graph being marked
@@ -76,6 +77,7 @@ class DfgConeMarker final {
             }
         } else if (const DfgPrev* const prevp = vtxp->cast<DfgPrev>()) {
             info.m_leaves.emplace_back(prevp->vscp());
+            info.m_hasPrev = true;
         } else if (!vtxp->is<DfgConst>()) {
             if (vtxp->is<DfgLogic>() || vtxp->is<DfgUnresolved>() || vtxp->isArray()
                 || vtxp->unsafe()) {
@@ -87,6 +89,7 @@ class DfgConeMarker final {
                     if (!srcp) continue;
                     const DepInfo& child = depsOf(srcp);
                     if (!child.m_ok) info.m_ok = false;
+                    if (child.m_hasPrev) info.m_hasPrev = true;
                     info.m_vars.insert(info.m_vars.end(), child.m_vars.begin(),
                                        child.m_vars.end());
                     info.m_leaves.insert(info.m_leaves.end(), child.m_leaves.begin(),
@@ -127,6 +130,9 @@ class DfgConeMarker final {
                 }
             }
             const DepInfo& info = depsOf(varp->srcp());
+            // A DfgPrev is a cycle cut. Such a cone needs the settle loop to
+            // converge, so it must not be removed from settle and gated.
+            if (info.m_hasPrev) return;
             for (AstVarScope* const leaf : info.m_leaves) leaves.emplace(leaf);
         }
         for (AstVarScope* const leaf : leaves) {
